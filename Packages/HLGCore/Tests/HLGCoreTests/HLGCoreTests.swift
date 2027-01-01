@@ -121,4 +121,16 @@ final class HLGCoreTests: XCTestCase {
         let orig60 = TransformCalculator.resolveFrameRate(sourceFPS: 60.0, mode: .original)
         XCTAssertEqual(orig60.targetFPS, 59.94, accuracy: 0.1)
     }
+
+    func testOutputNamingAndISO6709() {
+        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823.MOV"), "IMG_4823_1080HLG.mp4")
+        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823"), "IMG_4823_1080HLG.mp4")
+        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823_1080HLG.mp4"), "IMG_4823_1080HLG.mp4")
+
+        let coords = OutputNaming.parseISO6709("+07.9789+098.2779+001.865/")
+        XCTAssertNotNil(coords)
+        XCTAssertEqual(coords?.latitude ?? 0, 7.9789, accuracy: 0.0001)
+        XCTAssertEqual(coords?.longitude ?? 0, 98.2779, accuracy: 0.0001)
+        XCTAssertEqual(coords?.altitude ?? 0, 1.865, accuracy: 0.001)
+    }
 }

@@ -93,20 +93,33 @@ struct HLGCoreVerifyMain {
             expect(abs(orig60.targetFPS - 59.94) < 0.1, "Keep 60 under original")
         }
 
-        print("ALL GEOMETRY & FPS TESTS PASSED")
+        // 6. Output naming & ISO6709 parsing
+        do {
+            expect(OutputNaming.hlgFilename(for: "IMG_4823.MOV") == "IMG_4823_1080HLG.mp4", "Naming with ext")
+            expect(OutputNaming.hlgFilename(for: "IMG_4823") == "IMG_4823_1080HLG.mp4", "Naming without ext")
+            expect(OutputNaming.hlgFilename(for: "IMG_4823_1080HLG.mp4") == "IMG_4823_1080HLG.mp4", "Avoid double suffix")
+            let coords = OutputNaming.parseISO6709("+07.9789+098.2779+001.865/")
+            expect(coords != nil, "Parse ISO6709")
+            expect(abs((coords?.latitude ?? 0) - 7.9789) < 0.0001, "Latitude")
+            expect(abs((coords?.longitude ?? 0) - 98.2779) < 0.0001, "Longitude")
+            expect(abs((coords?.altitude ?? 0) - 1.865) < 0.001, "Altitude")
+        }
 
-        // 6. Optional end-to-end real HLG export test if a sample video path is passed via CLI
+        print("ALL GEOMETRY, FPS & NAMING TESTS PASSED")
+
+        // 7. Optional end-to-end real HLG export test if a sample video path is passed via CLI
         if CommandLine.arguments.count > 1 {
             let samplePath = CommandLine.arguments[1]
             let inURL = URL(fileURLWithPath: samplePath)
-            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("hlgcore_e2e_test.mp4")
+            let outFilename = OutputNaming.hlgFilename(for: inURL.lastPathComponent)
+            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(outFilename)
             let engine = HLGExportEngine()
             do {
                 let meta = try await engine.inspect(url: inURL)
-                print("Inspected: \(meta.resolutionLabel) \(meta.colorTag) \(meta.fpsLabel) dur=\(String(format: "%.2f", meta.duration))s")
+                print("Inspected: \(meta.resolutionLabel) \(meta.colorTag) \(meta.fpsLabel) dur=\(String(format: "%.2f", meta.duration))s date=\(String(describing: meta.creationDate)) loc=\(meta.locationISO6709 ?? "nil") cam=\(meta.cameraMake ?? "") \(meta.cameraModel ?? "")")
                 expect(meta.isHDR, "Sample should be HDR")
 
-                // Export 2-second trimmed + muted + 180-deg test to verify entire pipeline quickly
+                // Export 2-second trimmed + muted test to verify entire pipeline quickly
                 let edit = VideoEditConfig(
                     trimStart: 6.0,
                     trimEnd: min(meta.duration, 8.0),
@@ -118,20 +131,19 @@ struct HLGCoreVerifyMain {
                     isMuted: true
                 )
                 let settings = ExportSettings(fpsMode: .cap30, bitrate: .optimal, saveDestination: .dedicatedAlbum)
-                var lastProgress = 0.0
-                _ = try await engine.export(inputURL: inURL, outputURL: outURL, edit: edit, settings: settings) { p in
-                    lastProgress = p
-                }
+                _ = try await engine.export(inputURL: inURL, outputURL: outURL, edit: edit, settings: settings)
                 let outMeta = try await engine.inspect(url: outURL)
-                print("Exported: \(outMeta.displaySize) codec=\(outMeta.codecFourCC) color=\(outMeta.colorTag) bits=\(outMeta.bitsPerComponent) audio=\(outMeta.hasAudio) dur=\(String(format: "%.2f", outMeta.duration))s progress=\(lastProgress)")
+                print("Exported (\(outURL.lastPathComponent)): \(outMeta.displaySize) codec=\(outMeta.codecFourCC) color=\(outMeta.colorTag) bits=\(outMeta.bitsPerComponent) audio=\(outMeta.hasAudio) dur=\(String(format: "%.2f", outMeta.duration))s date=\(String(describing: outMeta.creationDate)) loc=\(outMeta.locationISO6709 ?? "nil") cam=\(outMeta.cameraMake ?? "") \(outMeta.cameraModel ?? "")")
                 expect(outMeta.displaySize == CGSize(width: 1080, height: 1920), "Output 1080x1920")
                 expect(outMeta.codecFourCC == "hvc1", "Output HEVC")
                 expect(outMeta.colorTag == "HLG", "Output HLG")
                 expect(outMeta.bitsPerComponent == 10, "Output 10-bit")
                 expect(!outMeta.hasAudio, "Muted output must have no audio")
                 expect(abs(outMeta.duration - 2.0) < 0.2, "Trimmed duration ~2.0s")
+                expect(outMeta.creationDate != nil, "Creation date must be preserved")
+                expect(outMeta.locationISO6709 == meta.locationISO6709, "Location ISO6709 must be preserved")
                 try? FileManager.default.removeItem(at: outURL)
-                print("END-TO-END HLG EXPORT TEST PASSED")
+                print("END-TO-END HLG + METADATA EXPORT TEST PASSED")
             } catch {
                 fputs("E2E FAIL: \(error)\n", stderr)
                 exit(1)

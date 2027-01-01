@@ -170,6 +170,10 @@ public struct VideoMetadata: Equatable, Sendable {
     public let transferFunction: String?
     public let bitsPerComponent: Int
     public let hasAudio: Bool
+    public let creationDate: Date?
+    public let locationISO6709: String?
+    public let cameraMake: String?
+    public let cameraModel: String?
 
     public var isHDR: Bool {
         let tf = (transferFunction ?? "").uppercased()
@@ -202,6 +206,42 @@ public struct VideoMetadata: Equatable, Sendable {
 
     public var bitrateMbps: Double {
         Double(estimatedBitrateBps) / 1_000_000.0
+    }
+}
+
+public enum OutputNaming {
+    /// Produces `<original_base>_1080HLG.mp4` from an original filename or base name.
+    public static func hlgFilename(for originalName: String) -> String {
+        let strippedExt = URL(fileURLWithPath: originalName).deletingPathExtension().lastPathComponent
+        let cleaned = strippedExt
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        let base = cleaned.isEmpty ? "Video" : cleaned
+        if base.hasSuffix("_1080HLG") {
+            return "\(base).mp4"
+        }
+        return "\(base)_1080HLG.mp4"
+    }
+
+    /// Parses an ISO 6709 string such as "+07.9789+098.2779+001.865/" into (lat, lon, alt?).
+    public static func parseISO6709(_ iso: String) -> (latitude: Double, longitude: Double, altitude: Double?)? {
+        let trimmed = iso.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\r\t"))
+        let pattern = #"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let latRange = Range(match.range(at: 1), in: trimmed),
+              let lonRange = Range(match.range(at: 2), in: trimmed),
+              let lat = Double(trimmed[latRange]),
+              let lon = Double(trimmed[lonRange]) else {
+            return nil
+        }
+        var alt: Double? = nil
+        if match.range(at: 3).location != NSNotFound,
+           let altRange = Range(match.range(at: 3), in: trimmed) {
+            alt = Double(trimmed[altRange])
+        }
+        return (lat, lon, alt)
     }
 }
 

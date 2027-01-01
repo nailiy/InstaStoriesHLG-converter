@@ -56,6 +56,8 @@ public final class HLGExportEngine: Sendable {
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
 
+        let containerMeta = await Self.extractStandardMetadata(from: asset)
+
         return VideoMetadata(
             duration: duration.isFinite ? max(0, duration) : 0,
             naturalSize: naturalSize,
@@ -68,8 +70,114 @@ public final class HLGExportEngine: Sendable {
             colorPrimaries: primaries,
             transferFunction: transfer,
             bitsPerComponent: bits,
-            hasAudio: !audioTracks.isEmpty
+            hasAudio: !audioTracks.isEmpty,
+            creationDate: containerMeta.creationDate,
+            locationISO6709: containerMeta.locationISO6709,
+            cameraMake: containerMeta.make,
+            cameraModel: containerMeta.model
         )
+    }
+
+    private struct ExtractedContainerMetadata {
+        var creationDate: Date?
+        var locationISO6709: String?
+        var locationAccuracy: String?
+        var make: String?
+        var model: String?
+        var software: String?
+        var writerItems: [AVMetadataItem] = []
+    }
+
+    private static func extractStandardMetadata(from asset: AVAsset) async -> ExtractedContainerMetadata {
+        var result = ExtractedContainerMetadata()
+
+        if let creationItem = try? await asset.load(.creationDate),
+           let d = try? await creationItem.load(.dateValue) {
+            result.creationDate = d
+        }
+
+        let allMetadata = (try? await asset.load(.metadata)) ?? []
+        let commonMetadata = (try? await asset.load(.commonMetadata)) ?? []
+        let combined = allMetadata + commonMetadata
+
+        let isoFormatter = ISO8601DateFormatter()
+        isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoFormatterBasic = ISO8601DateFormatter()
+        isoFormatterBasic.formatOptions = [.withInternetDateTime]
+
+        for item in combined {
+            let id = item.identifier
+            let commonKey = item.commonKey
+            let strVal = (try? await item.load(.stringValue))?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if result.creationDate == nil,
+               id == .quickTimeMetadataCreationDate || commonKey == .commonKeyCreationDate {
+                if let d = try? await item.load(.dateValue) {
+                    result.creationDate = d
+                } else if let s = strVal {
+                    result.creationDate = isoFormatter.date(from: s) ?? isoFormatterBasic.date(from: s)
+                }
+            } else if result.locationISO6709 == nil,
+                      id == .quickTimeMetadataLocationISO6709 || commonKey == .commonKeyLocation,
+                      let s = strVal, !s.isEmpty {
+                result.locationISO6709 = s
+            } else if result.make == nil,
+                      id == .quickTimeMetadataMake || commonKey == .commonKeyMake,
+                      let s = strVal, !s.isEmpty {
+                result.make = s
+            } else if result.model == nil,
+                      id == .quickTimeMetadataModel || commonKey == .commonKeyModel,
+                      let s = strVal, !s.isEmpty {
+                result.model = s
+            } else if result.software == nil,
+                      id == .quickTimeMetadataSoftware || commonKey == .commonKeySoftware,
+                      let s = strVal, !s.isEmpty {
+                result.software = s
+            }
+        }
+
+        // Build clean, MP4-compatible metadata items (standard common keys + QuickTime keys)
+        var writerItems: [AVMetadataItem] = []
+
+        if let date = result.creationDate {
+            let isoString = isoFormatterBasic.string(from: date)
+            let item = AVMutableMetadataItem()
+            item.identifier = .commonIdentifierCreationDate
+            item.value = isoString as NSString
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String
+            writerItems.append(item)
+        }
+        if let loc = result.locationISO6709 {
+            let item = AVMutableMetadataItem()
+            item.identifier = .commonIdentifierLocation
+            item.value = loc as NSString
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String
+            writerItems.append(item)
+        }
+        if let make = result.make {
+            let item = AVMutableMetadataItem()
+            item.identifier = .quickTimeMetadataMake
+            item.value = make as NSString
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String
+            writerItems.append(item)
+        }
+        if let model = result.model {
+            let item = AVMutableMetadataItem()
+            item.identifier = .quickTimeMetadataModel
+            item.value = model as NSString
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String
+            writerItems.append(item)
+        }
+        if let sw = result.software {
+            let item = AVMutableMetadataItem()
+            item.identifier = .quickTimeMetadataSoftware
+            item.value = sw as NSString
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String
+            writerItems.append(item)
+        }
+
+        result.writerItems = writerItems
+        return result
     }
 
     /// Exports a video directly to clean 1080p 10-bit HEVC Rec.2020 HLG (.mp4 with faststart).
@@ -205,6 +313,12 @@ public final class HLGExportEngine: Sendable {
 
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
+
+        // Preserve standard container metadata (creation date, GPS location, camera make/model)
+        let preservedMeta = await Self.extractStandardMetadata(from: sourceAsset)
+        if !preservedMeta.writerItems.isEmpty {
+            writer.metadata = preservedMeta.writerItems
+        }
 
         let gopFrames = max(24, Int(round(targetFPS * 2.0)))
         let videoWriterInput = AVAssetWriterInput(

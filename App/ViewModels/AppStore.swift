@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import HLGCore
 import Photos
 import PhotosUI
@@ -130,7 +131,11 @@ final class AppStore: ObservableObject {
                 let provider = result.itemProvider
                 guard provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) else { continue }
                 do {
-                    let copiedURL = try await Self.copyPickedMovie(from: provider, fallbackIndex: offset + 1)
+                    let (copiedURL, originalName) = try await Self.copyPickedMovie(
+                        from: provider,
+                        assetIdentifier: result.assetIdentifier,
+                        fallbackIndex: offset + 1
+                    )
                     let meta = try await engine.inspect(url: copiedURL)
                     let thumb = await Self.generateThumbnail(url: copiedURL)
                     let edit = VideoEditConfig(
@@ -146,7 +151,7 @@ final class AppStore: ObservableObject {
                     let item = VideoQueueItem(
                         id: UUID(),
                         sourceURL: copiedURL,
-                        fileName: copiedURL.deletingPathExtension().lastPathComponent,
+                        fileName: originalName,
                         metadata: meta,
                         edit: edit,
                         thumbnail: thumb
@@ -165,8 +170,25 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private static func copyPickedMovie(from provider: NSItemProvider, fallbackIndex: Int) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+    private static func copyPickedMovie(
+        from provider: NSItemProvider,
+        assetIdentifier: String?,
+        fallbackIndex: Int
+    ) async throws -> (url: URL, originalBaseName: String) {
+        // Resolve the true original filename from PHAsset if Photos permission is already granted
+        var resolvedBaseName: String? = nil
+        if let assetID = assetIdentifier {
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
+            if let phAsset = assets.firstObject,
+               let resource = PHAssetResource.assetResources(for: phAsset).first {
+                let raw = URL(fileURLWithPath: resource.originalFilename).deletingPathExtension().lastPathComponent
+                if !raw.isEmpty {
+                    resolvedBaseName = raw
+                }
+            }
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { tempURL, error in
                 if let error = error {
                     continuation.resume(throwing: error)
@@ -177,17 +199,26 @@ final class AppStore: ObservableObject {
                     return
                 }
                 let fm = FileManager.default
-                let dir = fm.temporaryDirectory.appendingPathComponent("hlg_imports", isDirectory: true)
-                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let itemDir = fm.temporaryDirectory
+                    .appendingPathComponent("hlg_imports", isDirectory: true)
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try? fm.createDirectory(at: itemDir, withIntermediateDirectories: true)
+
                 let ext = tempURL.pathExtension.isEmpty ? "mov" : tempURL.pathExtension
-                let baseName = provider.suggestedName ?? "Video_\(fallbackIndex)"
-                let destURL = dir.appendingPathComponent("\(baseName)_\(UUID().uuidString.prefix(6)).\(ext)")
+                let providerName = provider.suggestedName
+                    .map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+                let tempBase = tempURL.deletingPathExtension().lastPathComponent
+                let baseName = [resolvedBaseName, providerName, tempBase]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first(where: { !$0.isEmpty }) ?? "Video_\(fallbackIndex)"
+
+                let destURL = itemDir.appendingPathComponent("\(baseName).\(ext)")
                 do {
                     if fm.fileExists(atPath: destURL.path) {
                         try fm.removeItem(at: destURL)
                     }
                     try fm.copyItem(at: tempURL, to: destURL)
-                    continuation.resume(returning: destURL)
+                    continuation.resume(returning: (destURL, baseName))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -258,7 +289,10 @@ final class AppStore: ObservableObject {
                 currentExportIndex = idx + 1
                 items[itemIndex].status = .exporting(0.01)
 
-                let outURL = exportDir.appendingPathComponent("HLG_\(UUID().uuidString).mp4")
+                let itemExportDir = exportDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try? FileManager.default.createDirectory(at: itemExportDir, withIntermediateDirectories: true)
+                let outputFilename = OutputNaming.hlgFilename(for: item.fileName)
+                let outURL = itemExportDir.appendingPathComponent(outputFilename)
                 do {
                     _ = try await engine.export(
                         inputURL: item.sourceURL,
@@ -273,21 +307,26 @@ final class AppStore: ObservableObject {
                         }
                     )
 
-                    try await Self.saveVideoToPhotos(fileURL: outURL, album: album)
-                    try? FileManager.default.removeItem(at: outURL)
+                    try await Self.saveVideoToPhotos(
+                        fileURL: outURL,
+                        outputFilename: outputFilename,
+                        metadata: item.metadata,
+                        album: album
+                    )
+                    try? FileManager.default.removeItem(at: itemExportDir)
 
                     if let i = items.firstIndex(where: { $0.id == id }) {
                         items[i].status = .saved
                     }
                     savedCount += 1
                 } catch is CancellationError {
-                    try? FileManager.default.removeItem(at: outURL)
+                    try? FileManager.default.removeItem(at: itemExportDir)
                     break
                 } catch let err as HLGExportError where err.localizedDescription == HLGExportError.cancelled.localizedDescription {
-                    try? FileManager.default.removeItem(at: outURL)
+                    try? FileManager.default.removeItem(at: itemExportDir)
                     break
                 } catch {
-                    try? FileManager.default.removeItem(at: outURL)
+                    try? FileManager.default.removeItem(at: itemExportDir)
                     if let i = items.firstIndex(where: { $0.id == id }) {
                         items[i].status = .failed(error.localizedDescription)
                     }
@@ -344,13 +383,44 @@ final class AppStore: ObservableObject {
         return PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
-    private static func saveVideoToPhotos(fileURL: URL, album: PHAssetCollection?) async throws {
-        try await PHPhotoLibrary.shared().performChanges {
-            guard let assetReq = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL),
-                  let placeholder = assetReq.placeholderForCreatedAsset else {
-                return
+    private static func saveVideoToPhotos(
+        fileURL: URL,
+        outputFilename: String,
+        metadata: VideoMetadata,
+        album: PHAssetCollection?
+    ) async throws {
+        var parsedLocation: CLLocation? = nil
+        if let iso = metadata.locationISO6709,
+           let coords = OutputNaming.parseISO6709(iso) {
+            if let alt = coords.altitude {
+                parsedLocation = CLLocation(
+                    coordinate: CLLocationCoordinate2D(latitude: coords.latitude, longitude: coords.longitude),
+                    altitude: alt,
+                    horizontalAccuracy: 10,
+                    verticalAccuracy: 10,
+                    timestamp: metadata.creationDate ?? Date()
+                )
+            } else {
+                parsedLocation = CLLocation(latitude: coords.latitude, longitude: coords.longitude)
             }
-            if let album = album,
+        }
+
+        try await PHPhotoLibrary.shared().performChanges {
+            let creationRequest = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = outputFilename
+            options.shouldMoveFile = false
+            creationRequest.addResource(with: .video, fileURL: fileURL, options: options)
+
+            if let creationDate = metadata.creationDate {
+                creationRequest.creationDate = creationDate
+            }
+            if let location = parsedLocation {
+                creationRequest.location = location
+            }
+
+            if let placeholder = creationRequest.placeholderForCreatedAsset,
+               let album = album,
                let albumReq = PHAssetCollectionChangeRequest(for: album) {
                 albumReq.addAssets([placeholder] as NSFastEnumeration)
             }
