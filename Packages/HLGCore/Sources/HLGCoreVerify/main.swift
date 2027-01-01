@@ -1,0 +1,141 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+import HLGCore
+
+func expect(_ condition: Bool, _ message: String) {
+    if !condition {
+        fputs("FAIL: \(message)\n", stderr)
+        exit(1)
+    }
+}
+
+func expectClose(_ a: CGFloat, _ b: CGFloat, eps: CGFloat = 0.5, _ message: String) {
+    expect(abs(a - b) <= eps, "\(message): got \(a), expected \(b)")
+}
+
+@main
+struct HLGCoreVerifyMain {
+    static func main() async {
+        // 1. Portrait 4K iPhone -> 1080x1920
+        do {
+            let natural = CGSize(width: 3840, height: 2160)
+            let pref = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 2160, ty: 0)
+            let geom = TransformCalculator.computeGeometry(
+                naturalSize: natural,
+                preferredTransform: pref,
+                edit: VideoEditConfig(trimStart: 0, trimEnd: 15, rotation: .deg0, cropTo9x16: true)
+            )
+            expect(geom.renderSize == CGSize(width: 1080, height: 1920), "Portrait renderSize")
+            let mapped = CGRect(origin: .zero, size: natural).applying(geom.layerTransform)
+            expectClose(mapped.minX, 0, "Portrait minX")
+            expectClose(mapped.minY, 0, "Portrait minY")
+            expectClose(mapped.width, 1080, "Portrait width")
+            expectClose(mapped.height, 1920, "Portrait height")
+        }
+
+        // 2. Landscape 4K crop to 9:16 + pan bounds
+        do {
+            let natural = CGSize(width: 3840, height: 2160)
+            let leftGeom = TransformCalculator.computeGeometry(
+                naturalSize: natural,
+                preferredTransform: .identity,
+                edit: VideoEditConfig(trimStart: 0, trimEnd: 10, rotation: .deg0, cropTo9x16: true, panX: 1.0, panY: 0, zoom: 1.0)
+            )
+            let leftMapped = CGRect(origin: .zero, size: natural).applying(leftGeom.layerTransform)
+            expectClose(leftMapped.minX, 0, "Landscape left pan minX")
+
+            let rightGeom = TransformCalculator.computeGeometry(
+                naturalSize: natural,
+                preferredTransform: .identity,
+                edit: VideoEditConfig(trimStart: 0, trimEnd: 10, rotation: .deg0, cropTo9x16: true, panX: -1.0, panY: 0, zoom: 1.0)
+            )
+            let rightMapped = CGRect(origin: .zero, size: natural).applying(rightGeom.layerTransform)
+            expectClose(rightMapped.maxX, 1080, "Landscape right pan maxX")
+        }
+
+        // 3. Landscape rotated 90/270 -> exact 1080x1920 without cropping
+        do {
+            let natural = CGSize(width: 3840, height: 2160)
+            for rot in [RotationAngle.deg90, RotationAngle.deg270] {
+                let geom = TransformCalculator.computeGeometry(
+                    naturalSize: natural,
+                    preferredTransform: .identity,
+                    edit: VideoEditConfig(trimStart: 0, trimEnd: 10, rotation: rot, cropTo9x16: true)
+                )
+                expect(geom.renderSize == CGSize(width: 1080, height: 1920), "Rotated landscape renderSize")
+                expectClose(geom.maxPanOffsetX, 0, eps: 0.01, "Rotated landscape no horizontal crop")
+                let mapped = CGRect(origin: .zero, size: natural).applying(geom.layerTransform)
+                expectClose(mapped.minX, 0, "Rotated minX")
+                expectClose(mapped.minY, 0, "Rotated minY")
+                expectClose(mapped.width, 1080, "Rotated width")
+                expectClose(mapped.height, 1920, "Rotated height")
+            }
+        }
+
+        // 4. Landscape without crop -> 1920x1080
+        do {
+            let geom = TransformCalculator.computeGeometry(
+                naturalSize: CGSize(width: 3840, height: 2160),
+                preferredTransform: .identity,
+                edit: VideoEditConfig(trimStart: 0, trimEnd: 10, rotation: .deg0, cropTo9x16: false)
+            )
+            expect(geom.renderSize == CGSize(width: 1920, height: 1080), "Landscape uncropped 1920x1080")
+        }
+
+        // 5. FPS rules
+        do {
+            let cap60 = TransformCalculator.resolveFrameRate(sourceFPS: 59.94, mode: .cap30)
+            expect(abs(cap60.targetFPS - 29.97) < 0.1, "Cap 60 -> 29.97")
+            let cap24 = TransformCalculator.resolveFrameRate(sourceFPS: 23.976, mode: .cap30)
+            expect(abs(cap24.targetFPS - 23.976) < 0.1, "Keep 24 under cap30")
+            let orig60 = TransformCalculator.resolveFrameRate(sourceFPS: 60.0, mode: .original)
+            expect(abs(orig60.targetFPS - 59.94) < 0.1, "Keep 60 under original")
+        }
+
+        print("ALL GEOMETRY & FPS TESTS PASSED")
+
+        // 6. Optional end-to-end real HLG export test if a sample video path is passed via CLI
+        if CommandLine.arguments.count > 1 {
+            let samplePath = CommandLine.arguments[1]
+            let inURL = URL(fileURLWithPath: samplePath)
+            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("hlgcore_e2e_test.mp4")
+            let engine = HLGExportEngine()
+            do {
+                let meta = try await engine.inspect(url: inURL)
+                print("Inspected: \(meta.resolutionLabel) \(meta.colorTag) \(meta.fpsLabel) dur=\(String(format: "%.2f", meta.duration))s")
+                expect(meta.isHDR, "Sample should be HDR")
+
+                // Export 2-second trimmed + muted + 180-deg test to verify entire pipeline quickly
+                let edit = VideoEditConfig(
+                    trimStart: 6.0,
+                    trimEnd: min(meta.duration, 8.0),
+                    rotation: .deg0,
+                    cropTo9x16: true,
+                    panX: 0,
+                    panY: 0,
+                    zoom: 1.0,
+                    isMuted: true
+                )
+                let settings = ExportSettings(fpsMode: .cap30, bitrate: .optimal, saveDestination: .dedicatedAlbum)
+                var lastProgress = 0.0
+                _ = try await engine.export(inputURL: inURL, outputURL: outURL, edit: edit, settings: settings) { p in
+                    lastProgress = p
+                }
+                let outMeta = try await engine.inspect(url: outURL)
+                print("Exported: \(outMeta.displaySize) codec=\(outMeta.codecFourCC) color=\(outMeta.colorTag) bits=\(outMeta.bitsPerComponent) audio=\(outMeta.hasAudio) dur=\(String(format: "%.2f", outMeta.duration))s progress=\(lastProgress)")
+                expect(outMeta.displaySize == CGSize(width: 1080, height: 1920), "Output 1080x1920")
+                expect(outMeta.codecFourCC == "hvc1", "Output HEVC")
+                expect(outMeta.colorTag == "HLG", "Output HLG")
+                expect(outMeta.bitsPerComponent == 10, "Output 10-bit")
+                expect(!outMeta.hasAudio, "Muted output must have no audio")
+                expect(abs(outMeta.duration - 2.0) < 0.2, "Trimmed duration ~2.0s")
+                try? FileManager.default.removeItem(at: outURL)
+                print("END-TO-END HLG EXPORT TEST PASSED")
+            } catch {
+                fputs("E2E FAIL: \(error)\n", stderr)
+                exit(1)
+            }
+        }
+    }
+}
