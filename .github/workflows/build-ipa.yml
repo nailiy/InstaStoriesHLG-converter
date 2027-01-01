@@ -31,6 +31,9 @@ jobs:
 
       - name: Build StoriesHLG.app (iOS arm64 Release, unsigned for GBox)
         run: |
+          VERSION="1.0.${{ github.run_number }}"
+          BUILD_NUM="${{ github.run_number }}"
+          echo "Building StoriesHLG v${VERSION} (${BUILD_NUM})"
           xcodebuild \
             -project StoriesHLG.xcodeproj \
             -scheme StoriesHLG \
@@ -39,6 +42,8 @@ jobs:
             -derivedDataPath build \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="${VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -46,14 +51,16 @@ jobs:
 
       - name: Package StoriesHLG.ipa
         run: |
+          VERSION="1.0.${{ github.run_number }}"
           mkdir -p dist Payload
           APP_PATH="build/Build/Products/Release-iphoneos/StoriesHLG.app"
           test -d "$APP_PATH"
           cp -R "$APP_PATH" Payload/StoriesHLG.app
           codesign --force --deep --sign - Payload/StoriesHLG.app
           zip -qry dist/StoriesHLG.ipa Payload
+          cp dist/StoriesHLG.ipa "dist/StoriesHLG-v${VERSION}.ipa"
           rm -rf Payload
-          ls -lh dist/StoriesHLG.ipa
+          ls -lh dist/
 
       - name: Upload StoriesHLG.ipa artifact
         uses: actions/upload-artifact@v4
@@ -62,23 +69,35 @@ jobs:
           path: dist/StoriesHLG.ipa
           retention-days: 30
 
-      - name: Publish StoriesHLG.ipa to GitHub Releases
+      - name: Publish versioned release and update permanent 'ipa' link
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VERSION="1.0.${{ github.run_number }}"
+          VERSION_TAG="v${VERSION}"
           SHORT_SHA="${GITHUB_SHA:0:7}"
-          TAG="ipa"
-          git tag -f "$TAG"
-          git push -f origin "$TAG"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/StoriesHLG.ipa --clobber
-            gh release edit "$TAG" \
-              --title "StoriesHLG (Latest Build)" \
-              --notes "Сборка iOS arm64 (1080p 10-bit HLG) из коммита \`${SHORT_SHA}\`. Скачайте \`StoriesHLG.ipa\` на iPhone и откройте в GBox." \
-              --latest
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+
+          # 1. Create permanent archived versioned release (marked Latest)
+          gh release create "${VERSION_TAG}" \
+            "dist/StoriesHLG-v${VERSION}.ipa" \
+            --target "${GITHUB_SHA}" \
+            --title "StoriesHLG ${VERSION_TAG}" \
+            --notes "${COMMIT_MSG} (коммит \`${SHORT_SHA}\`, сборка #${{ github.run_number }})." \
+            --latest
+
+          # 2. Update rolling 'ipa' release so the permanent direct URL always points to the latest build
+          git tag -f ipa
+          git push -f origin ipa
+          if gh release view ipa >/dev/null 2>&1; then
+            gh release upload ipa dist/StoriesHLG.ipa --clobber
+            gh release edit ipa \
+              --title "StoriesHLG (постоянная ссылка — актуальная ${VERSION_TAG})" \
+              --notes "Постоянная ссылка на последнюю сборку (${VERSION_TAG}, коммит \`${SHORT_SHA}\`): ${COMMIT_MSG}" \
+              --latest=false
           else
-            gh release create "$TAG" dist/StoriesHLG.ipa \
-              --title "StoriesHLG (Latest Build)" \
-              --notes "Сборка iOS arm64 (1080p 10-bit HLG) из коммита \`${SHORT_SHA}\`. Скачайте \`StoriesHLG.ipa\` на iPhone и откройте в GBox." \
-              --latest
+            gh release create ipa dist/StoriesHLG.ipa \
+              --title "StoriesHLG (постоянная ссылка — актуальная ${VERSION_TAG})" \
+              --notes "Постоянная ссылка на последнюю сборку (${VERSION_TAG}, коммит \`${SHORT_SHA}\`): ${COMMIT_MSG}" \
+              --latest=false
           fi

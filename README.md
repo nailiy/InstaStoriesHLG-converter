@@ -4,8 +4,8 @@
 
 ## Скачать последнюю сборку (`.ipa` для GBox)
 
-- **Прямая ссылка на `.ipa`:** https://github.com/nailiy/InstaStoriesHLG-converter/releases/download/ipa/StoriesHLG.ipa
-- **Страница релиза:** https://github.com/nailiy/InstaStoriesHLG-converter/releases/tag/ipa
+- **Прямая постоянная ссылка на последнюю `.ipa`:** https://github.com/nailiy/InstaStoriesHLG-converter/releases/download/ipa/StoriesHLG.ipa
+- **Все версии и архив прошлых сборок:** https://github.com/nailiy/InstaStoriesHLG-converter/releases
 
 ### Установка на iPhone через GBox
 1. Откройте прямую ссылку на `.ipa` в Safari на iPhone (или вставьте её в GBox → загрузка по URL).
