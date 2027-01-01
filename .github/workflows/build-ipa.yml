@@ -3,6 +3,8 @@ name: Build StoriesHLG IPA
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - "README.md"
   workflow_dispatch:
 
 permissions:
