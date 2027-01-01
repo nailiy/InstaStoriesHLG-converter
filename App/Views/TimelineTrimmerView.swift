@@ -1,6 +1,7 @@
 import AVFoundation
 import HLGCore
 import SwiftUI
+import UIKit
 
 struct TimelineTrimmerView: View {
     let videoURL: URL
@@ -8,6 +9,7 @@ struct TimelineTrimmerView: View {
     @Binding var trimStart: Double
     @Binding var trimEnd: Double
     let currentTime: Double
+    let onDragStateChanged: (Bool) -> Void
     let onSeek: (Double) -> Void
 
     @State private var thumbnails: [UIImage] = []
@@ -15,20 +17,21 @@ struct TimelineTrimmerView: View {
     @State private var dragEndInitial: Double?
 
     private let minSegment: Double = 0.5
-    private let handleWidth: CGFloat = 16
+    private let handleVisualWidth: CGFloat = 18
+    private let handleHitWidth: CGFloat = 44
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             GeometryReader { geo in
-                let totalWidth = max(1, geo.size.width - handleWidth * 2)
+                let totalWidth = max(1, geo.size.width - handleVisualWidth * 2)
                 let safeDur = max(0.1, duration)
                 let startFrac = min(1, max(0, trimStart / safeDur))
                 let endFrac = min(1, max(startFrac, trimEnd / safeDur))
                 let playFrac = min(1, max(0, currentTime / safeDur))
 
-                let leftX = handleWidth + totalWidth * startFrac
-                let rightX = handleWidth + totalWidth * endFrac
-                let playX = handleWidth + totalWidth * playFrac
+                let leftX = handleVisualWidth + totalWidth * startFrac
+                let rightX = handleVisualWidth + totalWidth * endFrac
+                let playX = handleVisualWidth + totalWidth * playFrac
 
                 ZStack(alignment: .leading) {
                     // Filmstrip background
@@ -47,17 +50,17 @@ struct TimelineTrimmerView: View {
                     }
                     .frame(width: totalWidth, height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .offset(x: handleWidth)
+                    .offset(x: handleVisualWidth)
 
                     // Dimmed excluded regions
                     Rectangle()
-                        .fill(Color.black.opacity(0.65))
-                        .frame(width: max(0, leftX - handleWidth), height: 52)
-                        .offset(x: handleWidth)
+                        .fill(Color.black.opacity(0.68))
+                        .frame(width: max(0, leftX - handleVisualWidth), height: 52)
+                        .offset(x: handleVisualWidth)
 
                     Rectangle()
-                        .fill(Color.black.opacity(0.65))
-                        .frame(width: max(0, (handleWidth + totalWidth) - rightX), height: 52)
+                        .fill(Color.black.opacity(0.68))
+                        .frame(width: max(0, (handleVisualWidth + totalWidth) - rightX), height: 52)
                         .offset(x: rightX)
 
                     // Active amber top/bottom frame
@@ -72,57 +75,83 @@ struct TimelineTrimmerView: View {
                         .frame(width: 2.5, height: 58)
                         .shadow(color: .black.opacity(0.6), radius: 2)
                         .offset(x: playX - 1.25)
+                        .allowsHitTesting(false)
 
-                    // Tap to scrub inside filmstrip
+                    // Scrub gesture inside filmstrip (only between the handles)
                     Color.clear
                         .contentShape(Rectangle())
-                        .frame(width: totalWidth, height: 52)
-                        .offset(x: handleWidth)
+                        .frame(width: max(0, rightX - leftX), height: 52)
+                        .offset(x: leftX)
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 0, coordinateSpace: .named("trimmerSpace"))
                                 .onChanged { value in
-                                    let frac = min(1, max(0, value.location.x / totalWidth))
+                                    let frac = min(1, max(0, (value.location.x - handleVisualWidth) / totalWidth))
                                     let t = min(trimEnd, max(trimStart, frac * safeDur))
                                     onSeek(t)
                                 }
                         )
 
-                    // Left Trim Handle
-                    TrimHandle(isLeft: true)
-                        .frame(width: handleWidth, height: 56)
-                        .offset(x: leftX - handleWidth)
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    if dragStartInitial == nil { dragStartInitial = trimStart }
-                                    let deltaSec = Double(value.translation.width / totalWidth) * safeDur
-                                    let candidate = (dragStartInitial ?? trimStart) + deltaSec
-                                    let clamped = min(trimEnd - minSegment, max(0, candidate))
-                                    trimStart = (clamped * 10).rounded() / 10
-                                    onSeek(trimStart)
+                    // Left Trim Handle (generous 44pt hit area + fixed coordinateSpace)
+                    ZStack(alignment: .center) {
+                        Color.clear
+                            .frame(width: handleHitWidth, height: 64)
+                        TrimHandle(isLeft: true)
+                            .frame(width: handleVisualWidth, height: 56)
+                    }
+                    .contentShape(Rectangle())
+                    .offset(x: leftX - handleVisualWidth / 2 - handleHitWidth / 2)
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .named("trimmerSpace"))
+                            .onChanged { value in
+                                if dragStartInitial == nil {
+                                    dragStartInitial = trimStart
+                                    onDragStateChanged(true)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 }
-                                .onEnded { _ in dragStartInitial = nil }
-                        )
+                                let deltaSec = Double(value.translation.width / totalWidth) * safeDur
+                                let candidate = (dragStartInitial ?? trimStart) + deltaSec
+                                let clamped = min(trimEnd - minSegment, max(0, candidate))
+                                trimStart = (clamped * 10).rounded() / 10
+                                onSeek(trimStart)
+                            }
+                            .onEnded { _ in
+                                dragStartInitial = nil
+                                onDragStateChanged(false)
+                            }
+                    )
 
-                    // Right Trim Handle
-                    TrimHandle(isLeft: false)
-                        .frame(width: handleWidth, height: 56)
-                        .offset(x: rightX)
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    if dragEndInitial == nil { dragEndInitial = trimEnd }
-                                    let deltaSec = Double(value.translation.width / totalWidth) * safeDur
-                                    let candidate = (dragEndInitial ?? trimEnd) + deltaSec
-                                    let clamped = max(trimStart + minSegment, min(safeDur, candidate))
-                                    trimEnd = (clamped * 10).rounded() / 10
-                                    onSeek(trimEnd)
+                    // Right Trim Handle (generous 44pt hit area + fixed coordinateSpace)
+                    ZStack(alignment: .center) {
+                        Color.clear
+                            .frame(width: handleHitWidth, height: 64)
+                        TrimHandle(isLeft: false)
+                            .frame(width: handleVisualWidth, height: 56)
+                    }
+                    .contentShape(Rectangle())
+                    .offset(x: rightX + handleVisualWidth / 2 - handleHitWidth / 2)
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .named("trimmerSpace"))
+                            .onChanged { value in
+                                if dragEndInitial == nil {
+                                    dragEndInitial = trimEnd
+                                    onDragStateChanged(true)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 }
-                                .onEnded { _ in dragEndInitial = nil }
-                        )
+                                let deltaSec = Double(value.translation.width / totalWidth) * safeDur
+                                let candidate = (dragEndInitial ?? trimEnd) + deltaSec
+                                let clamped = max(trimStart + minSegment, min(safeDur, candidate))
+                                trimEnd = (clamped * 10).rounded() / 10
+                                onSeek(trimEnd)
+                            }
+                            .onEnded { _ in
+                                dragEndInitial = nil
+                                onDragStateChanged(false)
+                            }
+                    )
                 }
+                .coordinateSpace(name: "trimmerSpace")
             }
-            .frame(height: 58)
+            .frame(height: 64)
 
             // Fine +/- 0.1s nudge controls
             HStack {

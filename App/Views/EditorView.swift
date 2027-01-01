@@ -1,6 +1,7 @@
 import AVFoundation
 import HLGCore
 import SwiftUI
+import UIKit
 
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
@@ -82,15 +83,21 @@ struct EditorView: View {
                 trimStart: $item.edit.trimStart,
                 trimEnd: $item.edit.trimEnd,
                 currentTime: currentTime,
+                onDragStateChanged: { dragging in
+                    if dragging && isPlaying {
+                        pausePlayer()
+                    }
+                },
                 onSeek: { t in
                     seekPlayer(to: t)
                 }
             )
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
 
             // Bottom action bar (single mode includes quick settings + export; batch mode returns to queue or exports this one)
             bottomBar
         }
+        .background(InteractivePopDisabler())
         .background(Color.black.ignoresSafeArea())
         .navigationTitle(item.fileName)
         .navigationBarTitleDisplayMode(.inline)
@@ -489,5 +496,31 @@ private struct RuleOfThirdsGrid: Shape {
             p.addLine(to: CGPoint(x: rect.width, y: y))
         }
         return p
+    }
+}
+
+/// Disables UIKit's left-edge swipe-back gesture while inside the video editor so dragging the left trim handle never pops the screen.
+private struct InteractivePopDisabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> HelperViewController {
+        HelperViewController()
+    }
+
+    func updateUIViewController(_ uiViewController: HelperViewController, context: Context) {}
+
+    final class HelperViewController: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        }
     }
 }
