@@ -2,17 +2,12 @@
 
 Нативное iOS-приложение (SwiftUI + AVFoundation + VideoToolbox) для подготовки и пакетной конвертации видео в чистый **1080p 10-bit HEVC (Rec.2020 + BT.2100 HLG)** под Instagram Stories.
 
-## Скачать сборку (`.ipa` для GBox)
+## Скачать сборку (`.ipa`)
 
 - **Прямая постоянная ссылка на последнюю `.ipa`:** https://github.com/nailiy/InstaStoriesHLG-converter/releases/download/ipa/StoriesHLG.ipa
 - **Все версии и архив прошлых сборок (`v1.0.N`):** https://github.com/nailiy/InstaStoriesHLG-converter/releases
 
-### Установка на iPhone через GBox
-- **Способ 1 (по ссылке внутри GBox):** скопируйте прямую ссылку на `StoriesHLG.ipa`, в GBox нажмите **`+` → Загрузить по URL (Import from URL)**, подпишите своим сертификатом и установите.
-- **Способ 2 (через «Файлы»):** откройте прямую ссылку в Safari на iPhone → **«Загрузить»**, затем откройте **GBox** → **`+` → Импорт (Import)** → выберите `StoriesHLG.ipa` из «Загрузок», подпишите и установите.
-- При первом экспорте разрешите доступ к «Фото».
-
-> При каждом изменении кода в ветке `main` GitHub Actions автоматически собирает новую версию (`v1.0.N`), сохраняет её в архив Releases и обновляет постоянную ссылку `StoriesHLG.ipa`.
+> Неподписанный `.ipa` (iOS 16+, `arm64`) — перед установкой на iPhone требует подписи сертификатом разработчика или Apple ID (через Xcode, GBox, ESign, AltStore или SideStore).
 
 ## Возможности
 - **Чистый 1080p HLG:** аппаратное кодирование в **10-bit HEVC (`hvc1`, Main10)**, строго **Rec.2020 + BT.2100 HLG**, контейнер `.mp4` с `faststart`, чистый стерео **AAC 192 кбит/с 48 кГц** (без лишнего `apac` Spatial Audio и служебных дорожек `mebx`).
