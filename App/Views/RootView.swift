@@ -48,8 +48,12 @@ struct RootView: View {
                     QueueView(onAddMore: { showPicker = true })
                 }
             }
-            .navigationDestination(item: $store.selectedItemID) { itemID in
-                if let binding = store.bindingForItem(id: itemID) {
+            .navigationDestination(isPresented: Binding(
+                get: { store.selectedItemID != nil },
+                set: { if !$0 { store.selectedItemID = nil } }
+            )) {
+                if let itemID = store.selectedItemID,
+                   let binding = store.bindingForItem(id: itemID) {
                     EditorView(item: binding, isSingleMode: store.items.count == 1)
                 }
             }
