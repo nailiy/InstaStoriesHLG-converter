@@ -123,9 +123,9 @@ final class HLGCoreTests: XCTestCase {
     }
 
     func testOutputNamingAndISO6709() {
-        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823.MOV"), "IMG_4823_1080HLG.mp4")
-        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823"), "IMG_4823_1080HLG.mp4")
-        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823_1080HLG.mp4"), "IMG_4823_1080HLG.mp4")
+        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823.MOV"), "IMG_4823_1080HLG.mov")
+        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823"), "IMG_4823_1080HLG.mov")
+        XCTAssertEqual(OutputNaming.hlgFilename(for: "IMG_4823_1080HLG.mov"), "IMG_4823_1080HLG.mov")
 
         let coords = OutputNaming.parseISO6709("+07.9789+098.2779+001.865/")
         XCTAssertNotNil(coords)

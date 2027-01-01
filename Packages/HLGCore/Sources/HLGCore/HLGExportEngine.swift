@@ -56,7 +56,7 @@ public final class HLGExportEngine: Sendable {
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
 
-        let containerMeta = await Self.extractStandardMetadata(from: asset)
+        let containerMeta = await Self.extractStandardMetadata(from: asset, videoTrack: videoTrack)
 
         return VideoMetadata(
             duration: duration.isFinite ? max(0, duration) : 0,
@@ -74,21 +74,40 @@ public final class HLGExportEngine: Sendable {
             creationDate: containerMeta.creationDate,
             locationISO6709: containerMeta.locationISO6709,
             cameraMake: containerMeta.make,
-            cameraModel: containerMeta.model
+            cameraModel: containerMeta.model,
+            lensModel: containerMeta.lensModel
         )
     }
 
     private struct ExtractedContainerMetadata {
         var creationDate: Date?
         var locationISO6709: String?
-        var locationAccuracy: String?
         var make: String?
         var model: String?
-        var software: String?
-        var writerItems: [AVMetadataItem] = []
+        var lensModel: String?
+        var movieWriterItems: [AVMetadataItem] = []
+        var videoTrackWriterItems: [AVMetadataItem] = []
     }
 
-    private static func extractStandardMetadata(from asset: AVAsset) async -> ExtractedContainerMetadata {
+    private static let safeQuickTimeMovieKeys: Set<String> = [
+        "com.apple.quicktime.creationdate",
+        "com.apple.quicktime.location.ISO6709",
+        "com.apple.quicktime.location.accuracy.horizontal",
+        "com.apple.quicktime.make",
+        "com.apple.quicktime.model",
+        "com.apple.quicktime.software"
+    ]
+
+    private static let safeQuickTimeVideoTrackKeys: Set<String> = [
+        "com.apple.quicktime.camera.lens_model",
+        "com.apple.quicktime.camera.focal_length.35mm_equivalent",
+        "com.apple.quicktime.camera.lens_irisfnumber"
+    ]
+
+    private static func extractStandardMetadata(
+        from asset: AVAsset,
+        videoTrack: AVAssetTrack?
+    ) async -> ExtractedContainerMetadata {
         var result = ExtractedContainerMetadata()
 
         if let creationItem = try? await asset.load(.creationDate),
@@ -96,15 +115,28 @@ public final class HLGExportEngine: Sendable {
             result.creationDate = d
         }
 
+        let qtMovieMetadata = (try? await asset.loadMetadata(for: .quickTimeMetadata)) ?? []
         let allMetadata = (try? await asset.load(.metadata)) ?? []
         let commonMetadata = (try? await asset.load(.commonMetadata)) ?? []
-        let combined = allMetadata + commonMetadata
+        let combined = qtMovieMetadata + allMetadata + commonMetadata
 
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoFormatterBasic = ISO8601DateFormatter()
         isoFormatterBasic.formatOptions = [.withInternetDateTime]
 
+        // 1. Keep whitelisted native QuickTime mdta movie items verbatim (preserves exact Apple formatting)
+        var seenMovieKeys = Set<String>()
+        for item in qtMovieMetadata {
+            if let keyStr = item.key as? String,
+               safeQuickTimeMovieKeys.contains(keyStr),
+               !seenMovieKeys.contains(keyStr) {
+                seenMovieKeys.insert(keyStr)
+                result.movieWriterItems.append(item)
+            }
+        }
+
+        // 2. Parse typed values from all metadata formats (works for both MOV and MP4 sources)
         for item in combined {
             let id = item.identifier
             let commonKey = item.commonKey
@@ -129,54 +161,56 @@ public final class HLGExportEngine: Sendable {
                       id == .quickTimeMetadataModel || commonKey == .commonKeyModel,
                       let s = strVal, !s.isEmpty {
                 result.model = s
-            } else if result.software == nil,
-                      id == .quickTimeMetadataSoftware || commonKey == .commonKeySoftware,
-                      let s = strVal, !s.isEmpty {
-                result.software = s
             }
         }
 
-        // Build clean, MP4-compatible metadata items (standard common keys + QuickTime keys)
-        var writerItems: [AVMetadataItem] = []
-
-        if let date = result.creationDate {
-            let isoString = isoFormatterBasic.string(from: date)
+        // Fallback if input was MP4 (without quickTimeMetadata keys): synthesize standard QuickTime mdta items
+        if !seenMovieKeys.contains("com.apple.quicktime.creationdate"), let date = result.creationDate {
             let item = AVMutableMetadataItem()
-            item.identifier = .commonIdentifierCreationDate
-            item.value = isoString as NSString
+            item.identifier = .quickTimeMetadataCreationDate
+            item.value = isoFormatterBasic.string(from: date) as NSString
             item.dataType = kCMMetadataBaseDataType_UTF8 as String
-            writerItems.append(item)
+            result.movieWriterItems.append(item)
         }
-        if let loc = result.locationISO6709 {
+        if !seenMovieKeys.contains("com.apple.quicktime.location.ISO6709"), let loc = result.locationISO6709 {
             let item = AVMutableMetadataItem()
-            item.identifier = .commonIdentifierLocation
+            item.identifier = .quickTimeMetadataLocationISO6709
             item.value = loc as NSString
             item.dataType = kCMMetadataBaseDataType_UTF8 as String
-            writerItems.append(item)
+            result.movieWriterItems.append(item)
         }
-        if let make = result.make {
+        if !seenMovieKeys.contains("com.apple.quicktime.make"), let make = result.make {
             let item = AVMutableMetadataItem()
             item.identifier = .quickTimeMetadataMake
             item.value = make as NSString
             item.dataType = kCMMetadataBaseDataType_UTF8 as String
-            writerItems.append(item)
+            result.movieWriterItems.append(item)
         }
-        if let model = result.model {
+        if !seenMovieKeys.contains("com.apple.quicktime.model"), let model = result.model {
             let item = AVMutableMetadataItem()
             item.identifier = .quickTimeMetadataModel
             item.value = model as NSString
             item.dataType = kCMMetadataBaseDataType_UTF8 as String
-            writerItems.append(item)
-        }
-        if let sw = result.software {
-            let item = AVMutableMetadataItem()
-            item.identifier = .quickTimeMetadataSoftware
-            item.value = sw as NSString
-            item.dataType = kCMMetadataBaseDataType_UTF8 as String
-            writerItems.append(item)
+            result.movieWriterItems.append(item)
         }
 
-        result.writerItems = writerItems
+        // 3. Extract video-track-level camera lens metadata (lens model, 35mm focal length, f-number)
+        if let vt = videoTrack {
+            let qtTrackMeta = (try? await vt.loadMetadata(for: .quickTimeMetadata)) ?? []
+            var seenTrackKeys = Set<String>()
+            for item in qtTrackMeta {
+                if let keyStr = item.key as? String,
+                   safeQuickTimeVideoTrackKeys.contains(keyStr),
+                   !seenTrackKeys.contains(keyStr) {
+                    seenTrackKeys.insert(keyStr)
+                    result.videoTrackWriterItems.append(item)
+                    if keyStr == "com.apple.quicktime.camera.lens_model" {
+                        result.lensModel = (try? await item.load(.stringValue))?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+        }
+
         return result
     }
 
@@ -311,13 +345,13 @@ public final class HLGExportEngine: Sendable {
             audioReaderOutput = aOut
         }
 
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = true
 
-        // Preserve standard container metadata (creation date, GPS location, camera make/model)
-        let preservedMeta = await Self.extractStandardMetadata(from: sourceAsset)
-        if !preservedMeta.writerItems.isEmpty {
-            writer.metadata = preservedMeta.writerItems
+        // Preserve movie-level (date, GPS, camera make/model/software) and video-track (lens/focal/f-number) metadata
+        let preservedMeta = await Self.extractStandardMetadata(from: sourceAsset, videoTrack: srcVideoTrack)
+        if !preservedMeta.movieWriterItems.isEmpty {
+            writer.metadata = preservedMeta.movieWriterItems
         }
 
         let gopFrames = max(24, Int(round(targetFPS * 2.0)))
@@ -342,6 +376,9 @@ public final class HLGExportEngine: Sendable {
             ]
         )
         videoWriterInput.expectsMediaDataInRealTime = false
+        if !preservedMeta.videoTrackWriterItems.isEmpty {
+            videoWriterInput.metadata = preservedMeta.videoTrackWriterItems
+        }
         writer.add(videoWriterInput)
 
         var audioWriterInput: AVAssetWriterInput? = nil

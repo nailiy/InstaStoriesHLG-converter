@@ -174,6 +174,7 @@ public struct VideoMetadata: Equatable, Sendable {
     public let locationISO6709: String?
     public let cameraMake: String?
     public let cameraModel: String?
+    public let lensModel: String?
 
     public var isHDR: Bool {
         let tf = (transferFunction ?? "").uppercased()
@@ -210,7 +211,8 @@ public struct VideoMetadata: Equatable, Sendable {
 }
 
 public enum OutputNaming {
-    /// Produces `<original_base>_1080HLG.mp4` from an original filename or base name.
+    /// Produces `<original_base>_1080HLG.mov` from an original filename or base name.
+    /// Uses `.mov` (QuickTime, natively supported by Instagram & iPhone) so full Apple camera/lens/GPS metadata is preserved.
     public static func hlgFilename(for originalName: String) -> String {
         let strippedExt = URL(fileURLWithPath: originalName).deletingPathExtension().lastPathComponent
         let cleaned = strippedExt
@@ -219,9 +221,9 @@ public enum OutputNaming {
             .replacingOccurrences(of: ":", with: "_")
         let base = cleaned.isEmpty ? "Video" : cleaned
         if base.hasSuffix("_1080HLG") {
-            return "\(base).mp4"
+            return "\(base).mov"
         }
-        return "\(base)_1080HLG.mp4"
+        return "\(base)_1080HLG.mov"
     }
 
     /// Parses an ISO 6709 string such as "+07.9789+098.2779+001.865/" into (lat, lon, alt?).

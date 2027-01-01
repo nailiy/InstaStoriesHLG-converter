@@ -95,9 +95,9 @@ struct HLGCoreVerifyMain {
 
         // 6. Output naming & ISO6709 parsing
         do {
-            expect(OutputNaming.hlgFilename(for: "IMG_4823.MOV") == "IMG_4823_1080HLG.mp4", "Naming with ext")
-            expect(OutputNaming.hlgFilename(for: "IMG_4823") == "IMG_4823_1080HLG.mp4", "Naming without ext")
-            expect(OutputNaming.hlgFilename(for: "IMG_4823_1080HLG.mp4") == "IMG_4823_1080HLG.mp4", "Avoid double suffix")
+            expect(OutputNaming.hlgFilename(for: "IMG_4823.MOV") == "IMG_4823_1080HLG.mov", "Naming with ext")
+            expect(OutputNaming.hlgFilename(for: "IMG_4823") == "IMG_4823_1080HLG.mov", "Naming without ext")
+            expect(OutputNaming.hlgFilename(for: "IMG_4823_1080HLG.mov") == "IMG_4823_1080HLG.mov", "Avoid double suffix")
             let coords = OutputNaming.parseISO6709("+07.9789+098.2779+001.865/")
             expect(coords != nil, "Parse ISO6709")
             expect(abs((coords?.latitude ?? 0) - 7.9789) < 0.0001, "Latitude")
@@ -116,7 +116,7 @@ struct HLGCoreVerifyMain {
             let engine = HLGExportEngine()
             do {
                 let meta = try await engine.inspect(url: inURL)
-                print("Inspected: \(meta.resolutionLabel) \(meta.colorTag) \(meta.fpsLabel) dur=\(String(format: "%.2f", meta.duration))s date=\(String(describing: meta.creationDate)) loc=\(meta.locationISO6709 ?? "nil") cam=\(meta.cameraMake ?? "") \(meta.cameraModel ?? "")")
+                print("Inspected: \(meta.resolutionLabel) \(meta.colorTag) \(meta.fpsLabel) dur=\(String(format: "%.2f", meta.duration))s date=\(String(describing: meta.creationDate)) loc=\(meta.locationISO6709 ?? "nil") cam=\(meta.cameraMake ?? "") \(meta.cameraModel ?? "") lens=\(meta.lensModel ?? "nil")")
                 expect(meta.isHDR, "Sample should be HDR")
 
                 // Export 2-second trimmed + muted test to verify entire pipeline quickly
@@ -133,7 +133,7 @@ struct HLGCoreVerifyMain {
                 let settings = ExportSettings(fpsMode: .cap30, bitrate: .optimal, saveDestination: .dedicatedAlbum)
                 _ = try await engine.export(inputURL: inURL, outputURL: outURL, edit: edit, settings: settings)
                 let outMeta = try await engine.inspect(url: outURL)
-                print("Exported (\(outURL.lastPathComponent)): \(outMeta.displaySize) codec=\(outMeta.codecFourCC) color=\(outMeta.colorTag) bits=\(outMeta.bitsPerComponent) audio=\(outMeta.hasAudio) dur=\(String(format: "%.2f", outMeta.duration))s date=\(String(describing: outMeta.creationDate)) loc=\(outMeta.locationISO6709 ?? "nil") cam=\(outMeta.cameraMake ?? "") \(outMeta.cameraModel ?? "")")
+                print("Exported (\(outURL.lastPathComponent)): \(outMeta.displaySize) codec=\(outMeta.codecFourCC) color=\(outMeta.colorTag) bits=\(outMeta.bitsPerComponent) audio=\(outMeta.hasAudio) dur=\(String(format: "%.2f", outMeta.duration))s date=\(String(describing: outMeta.creationDate)) loc=\(outMeta.locationISO6709 ?? "nil") cam=\(outMeta.cameraMake ?? "") \(outMeta.cameraModel ?? "") lens=\(outMeta.lensModel ?? "nil")")
                 expect(outMeta.displaySize == CGSize(width: 1080, height: 1920), "Output 1080x1920")
                 expect(outMeta.codecFourCC == "hvc1", "Output HEVC")
                 expect(outMeta.colorTag == "HLG", "Output HLG")
@@ -142,8 +142,11 @@ struct HLGCoreVerifyMain {
                 expect(abs(outMeta.duration - 2.0) < 0.2, "Trimmed duration ~2.0s")
                 expect(outMeta.creationDate != nil, "Creation date must be preserved")
                 expect(outMeta.locationISO6709 == meta.locationISO6709, "Location ISO6709 must be preserved")
+                expect(outMeta.cameraMake == meta.cameraMake, "Camera make must be preserved")
+                expect(outMeta.cameraModel == meta.cameraModel, "Camera model must be preserved")
+                expect(outMeta.lensModel == meta.lensModel, "Lens model must be preserved")
                 try? FileManager.default.removeItem(at: outURL)
-                print("END-TO-END HLG + METADATA EXPORT TEST PASSED")
+                print("END-TO-END HLG + CAMERA/LENS METADATA EXPORT TEST PASSED")
             } catch {
                 fputs("E2E FAIL: \(error)\n", stderr)
                 exit(1)
