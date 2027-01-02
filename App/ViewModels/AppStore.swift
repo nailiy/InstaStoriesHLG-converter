@@ -38,7 +38,9 @@ final class AppStore: ObservableObject {
     }
 
     @Published var isExporting: Bool = false
+    @Published var isCancellingExport: Bool = false
     @Published var showExportSheet: Bool = false
+    @Published var exportItemIDs: [UUID] = []
     @Published var currentExportIndex: Int = 0
     @Published var totalExportCount: Int = 0
     @Published var exportFinishedSummary: String?
@@ -249,7 +251,9 @@ final class AppStore: ObservableObject {
         }
 
         isExporting = true
+        isCancellingExport = false
         showExportSheet = true
+        exportItemIDs = targetIDs
         currentExportIndex = 0
         totalExportCount = targetIDs.count
         exportFinishedSummary = nil
@@ -262,6 +266,7 @@ final class AppStore: ObservableObject {
             defer {
                 UIApplication.shared.isIdleTimerDisabled = false
                 isExporting = false
+                isCancellingExport = false
             }
 
             let authorized = await Self.requestPhotoPermission(for: currentSettings.saveDestination)
@@ -321,9 +326,15 @@ final class AppStore: ObservableObject {
                     savedCount += 1
                 } catch is CancellationError {
                     try? FileManager.default.removeItem(at: itemExportDir)
+                    if let i = items.firstIndex(where: { $0.id == id }) {
+                        items[i].status = .pending
+                    }
                     break
                 } catch let err as HLGExportError where err.localizedDescription == HLGExportError.cancelled.localizedDescription {
                     try? FileManager.default.removeItem(at: itemExportDir)
+                    if let i = items.firstIndex(where: { $0.id == id }) {
+                        items[i].status = .pending
+                    }
                     break
                 } catch {
                     try? FileManager.default.removeItem(at: itemExportDir)
@@ -334,8 +345,18 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            if Task.isCancelled {
-                exportFinishedSummary = "Экспорт отменён (сохранено: \(savedCount) из \(targetIDs.count))"
+            if Task.isCancelled || isCancellingExport {
+                // Reset any unfinished items back to pending
+                for i in items.indices where targetIDs.contains(items[i].id) {
+                    if case .exporting = items[i].status {
+                        items[i].status = .pending
+                    }
+                }
+                if savedCount == 0 {
+                    showExportSheet = false
+                } else {
+                    exportFinishedSummary = "Экспорт отменён (сохранено: \(savedCount) из \(targetIDs.count))"
+                }
             } else if exportErrors.isEmpty {
                 let destLabel = album != nil ? "в альбом «\(Self.albumName)»" : "в «Фото»"
                 exportFinishedSummary = savedCount == 1
@@ -348,6 +369,11 @@ final class AppStore: ObservableObject {
     }
 
     func cancelExport() {
+        guard isExporting else {
+            showExportSheet = false
+            return
+        }
+        isCancellingExport = true
         exportTask?.cancel()
     }
 

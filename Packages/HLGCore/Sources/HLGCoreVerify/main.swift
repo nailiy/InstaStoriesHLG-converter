@@ -147,6 +147,36 @@ struct HLGCoreVerifyMain {
                 expect(outMeta.lensModel == meta.lensModel, "Lens model must be preserved")
                 try? FileManager.default.removeItem(at: outURL)
                 print("END-TO-END HLG + CAMERA/LENS METADATA EXPORT TEST PASSED")
+
+                // 8. Mid-export cancellation test (with audio enabled to exercise both video+audio queues)
+                let cancelURL = FileManager.default.temporaryDirectory.appendingPathComponent("cancel_test_1080HLG.mov")
+                let cancelEdit = VideoEditConfig(
+                    trimStart: 0.0,
+                    trimEnd: min(meta.duration, 15.0),
+                    rotation: .deg0,
+                    cropTo9x16: true,
+                    isMuted: false
+                )
+                let cancelStart = Date()
+                let cancelTask = Task {
+                    try await engine.export(inputURL: inURL, outputURL: cancelURL, edit: cancelEdit, settings: settings)
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000) // 0.15s into render
+                cancelTask.cancel()
+                var gotCancelledError = false
+                do {
+                    _ = try await cancelTask.value
+                } catch is CancellationError {
+                    gotCancelledError = true
+                } catch let e as HLGExportError {
+                    if case .cancelled = e { gotCancelledError = true }
+                }
+                let elapsed = Date().timeIntervalSince(cancelStart)
+                print("Cancel test returned in \(String(format: "%.2f", elapsed))s, cancelled=\(gotCancelledError)")
+                expect(gotCancelledError, "Cancellation must throw HLGExportError.cancelled")
+                expect(elapsed < 2.0, "Cancellation must finish promptly without deadlock")
+                expect(!FileManager.default.fileExists(atPath: cancelURL.path), "Partial file must be cleaned up on cancel")
+                print("MID-EXPORT CANCELLATION TEST PASSED")
             } catch {
                 fputs("E2E FAIL: \(error)\n", stderr)
                 exit(1)

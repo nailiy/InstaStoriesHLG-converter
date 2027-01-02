@@ -408,66 +408,73 @@ public final class HLGExportEngine: Sendable {
 
         let totalSec = max(0.1, CMTimeGetSeconds(composition.duration))
 
+        let session = ExportCancellationCoordinator(
+            reader: reader,
+            writer: writer,
+            outputURL: outputURL
+        )
+
         // 5. Pump video & audio frames concurrently on background queues
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                session.attach(continuation: continuation)
+                if Task.isCancelled {
+                    session.cancelImmediately()
+                    return
+                }
+
                 let group = DispatchGroup()
-                let stateLock = NSLock()
-                var wasCancelled = false
+                let hasAudioTrack = (audioReaderOutput != nil && audioWriterInput != nil)
 
                 group.enter()
                 let videoQueue = DispatchQueue(label: "com.storieshlg.export.video", qos: .userInitiated)
+                let vBox = UncheckedSendableBox((videoReaderOutput, videoWriterInput))
                 videoWriterInput.requestMediaDataWhenReady(on: videoQueue) {
-                    while videoWriterInput.isReadyForMoreMediaData {
-                        if Task.isCancelled {
-                            stateLock.lock()
-                            wasCancelled = true
-                            stateLock.unlock()
-                            reader.cancelReading()
-                            videoWriterInput.markAsFinished()
-                            group.leave()
+                    let (vOut, vIn) = vBox.value
+                    while vIn.isReadyForMoreMediaData {
+                        if session.isCancelled {
+                            vIn.markAsFinished()
+                            session.finishVideoOnce { group.leave() }
                             return
                         }
-                        if let sample = videoReaderOutput.copyNextSampleBuffer() {
+                        if let sample = vOut.copyNextSampleBuffer() {
                             let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                             let progress = min(0.99, max(0.0, CMTimeGetSeconds(pts) / totalSec))
                             onProgress?(progress)
-                            if !videoWriterInput.append(sample) {
-                                videoWriterInput.markAsFinished()
-                                group.leave()
+                            if !vIn.append(sample) {
+                                vIn.markAsFinished()
+                                session.finishVideoOnce { group.leave() }
                                 return
                             }
                         } else {
-                            videoWriterInput.markAsFinished()
-                            group.leave()
+                            vIn.markAsFinished()
+                            session.finishVideoOnce { group.leave() }
                             return
                         }
                     }
                 }
 
-                if let aOut = audioReaderOutput, let aIn = audioWriterInput {
+                if hasAudioTrack, let aOut = audioReaderOutput, let aIn = audioWriterInput {
                     group.enter()
                     let audioQueue = DispatchQueue(label: "com.storieshlg.export.audio", qos: .userInitiated)
+                    let aBox = UncheckedSendableBox((aOut, aIn))
                     aIn.requestMediaDataWhenReady(on: audioQueue) {
-                        while aIn.isReadyForMoreMediaData {
-                            if Task.isCancelled {
-                                stateLock.lock()
-                                wasCancelled = true
-                                stateLock.unlock()
-                                reader.cancelReading()
-                                aIn.markAsFinished()
-                                group.leave()
+                        let (audioOut, audioIn) = aBox.value
+                        while audioIn.isReadyForMoreMediaData {
+                            if session.isCancelled {
+                                audioIn.markAsFinished()
+                                session.finishAudioOnce { group.leave() }
                                 return
                             }
-                            if let sample = aOut.copyNextSampleBuffer() {
-                                if !aIn.append(sample) {
-                                    aIn.markAsFinished()
-                                    group.leave()
+                            if let sample = audioOut.copyNextSampleBuffer() {
+                                if !audioIn.append(sample) {
+                                    audioIn.markAsFinished()
+                                    session.finishAudioOnce { group.leave() }
                                     return
                                 }
                             } else {
-                                aIn.markAsFinished()
-                                group.leave()
+                                audioIn.markAsFinished()
+                                session.finishAudioOnce { group.leave() }
                                 return
                             }
                         }
@@ -475,33 +482,128 @@ public final class HLGExportEngine: Sendable {
                 }
 
                 group.notify(queue: DispatchQueue(label: "com.storieshlg.export.finish")) {
-                    stateLock.lock()
-                    let cancelled = wasCancelled || Task.isCancelled
-                    stateLock.unlock()
-
-                    if cancelled {
-                        writer.cancelWriting()
-                        try? FileManager.default.removeItem(at: outputURL)
-                        continuation.resume(throwing: HLGExportError.cancelled)
+                    if session.isCancelled {
+                        session.cancelImmediately()
                         return
                     }
 
-                    writer.finishWriting {
-                        if writer.status == .completed {
+                    session.writer.finishWriting {
+                        if session.isCancelled {
+                            try? FileManager.default.removeItem(at: outputURL)
+                            session.resumeOnce(throwing: HLGExportError.cancelled)
+                        } else if session.writer.status == .completed {
                             onProgress?(1.0)
-                            continuation.resume(returning: ())
+                            session.resumeOnce()
                         } else {
                             try? FileManager.default.removeItem(at: outputURL)
-                            let errMsg = writer.error?.localizedDescription ?? reader.error?.localizedDescription ?? "status \(writer.status.rawValue)"
-                            continuation.resume(throwing: HLGExportError.exportFailed(errMsg))
+                            let errMsg = session.writer.error?.localizedDescription
+                                ?? session.reader.error?.localizedDescription
+                                ?? "status \(session.writer.status.rawValue)"
+                            session.resumeOnce(throwing: HLGExportError.exportFailed(errMsg))
                         }
                     }
                 }
             }
         } onCancel: {
-            reader.cancelReading()
+            session.cancelImmediately()
         }
 
         return outputURL
+    }
+}
+
+private final class UncheckedSendableBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
+private final class ExportCancellationCoordinator: @unchecked Sendable {
+    let reader: AVAssetReader
+    let writer: AVAssetWriter
+    let outputURL: URL
+
+    private let lock = NSLock()
+    private var cancelled = false
+    private var videoDone = false
+    private var audioDone = false
+    private var resumed = false
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    init(reader: AVAssetReader, writer: AVAssetWriter, outputURL: URL) {
+        self.reader = reader
+        self.writer = writer
+        self.outputURL = outputURL
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func attach(continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        let alreadyCancelled = cancelled
+        if !alreadyCancelled {
+            self.continuation = continuation
+        } else {
+            resumed = true
+        }
+        lock.unlock()
+
+        if alreadyCancelled {
+            continuation.resume(throwing: HLGExportError.cancelled)
+        }
+    }
+
+    func finishVideoOnce(_ action: () -> Void) {
+        lock.lock()
+        let shouldRun = !videoDone
+        videoDone = true
+        lock.unlock()
+        if shouldRun { action() }
+    }
+
+    func finishAudioOnce(_ action: () -> Void) {
+        lock.lock()
+        let shouldRun = !audioDone
+        audioDone = true
+        lock.unlock()
+        if shouldRun { action() }
+    }
+
+    func resumeOnce() {
+        lock.lock()
+        let cont = resumed ? nil : continuation
+        resumed = true
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: ())
+    }
+
+    func resumeOnce(throwing error: Error) {
+        lock.lock()
+        let cont = resumed ? nil : continuation
+        resumed = true
+        continuation = nil
+        lock.unlock()
+        cont?.resume(throwing: error)
+    }
+
+    func cancelImmediately() {
+        lock.lock()
+        let firstCancel = !cancelled
+        cancelled = true
+        let cont = resumed ? nil : continuation
+        resumed = true
+        continuation = nil
+        lock.unlock()
+
+        if firstCancel {
+            reader.cancelReading()
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+        cont?.resume(throwing: HLGExportError.cancelled)
     }
 }
